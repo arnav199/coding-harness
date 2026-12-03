@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Command-line entry point and interactive REPL for the AI Coding Harness (Phase 3)."""
+"""Command-line entry point and interactive REPL for the AI Coding Harness (Phase 4)."""
 
 import argparse
 import os
 import sys
-from typing import Any, Callable, Dict, List, NoReturn, Optional
+from typing import Any, Callable, Dict, List, Mapping, NoReturn, Optional
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
@@ -16,9 +16,11 @@ from harness.config.settings import Settings  # noqa: E402
 from harness.llm.client import LLMClient  # noqa: E402
 from harness.security.paths import WorkspacePaths  # noqa: E402
 from harness.security.permissions import PermissionManager  # noqa: E402
+from harness.skills.loader import Skill, discover_skills  # noqa: E402
 from harness.tools.read_file import make_read_file_tool  # noqa: E402
 from harness.tools.registry import ToolRegistry  # noqa: E402
 from harness.tools.run_command import make_run_command_tool  # noqa: E402
+from harness.tools.use_skill import make_use_skill_tool  # noqa: E402
 from harness.tools.write_file import make_write_file_tool  # noqa: E402
 from harness.utils.errors import ConfigError, HarnessError  # noqa: E402
 from harness.utils.logging import HarnessLogger  # noqa: E402
@@ -72,10 +74,11 @@ def read_stdin_line(prompt_prefix: str = "") -> Optional[str]:
 
 
 def build_tool_registry(
+    paths: WorkspacePaths,
     settings: Settings,
     permissions: PermissionManager,
+    skills: Mapping[str, Skill],
 ) -> ToolRegistry:
-    paths = WorkspacePaths(settings.workspace_root)
     registry = ToolRegistry()
     registry.register(make_read_file_tool(paths))
     registry.register(make_write_file_tool(paths, permissions))
@@ -86,16 +89,22 @@ def build_tool_registry(
             timeout_seconds=settings.command_timeout,
         )
     )
+    registry.register(make_use_skill_tool(skills))
     return registry
 
 
-def format_help_text() -> str:
-    return (
-        "Commands:\n"
-        "  /help   - Show available slash commands\n"
-        "  /clear  - Clear conversation history (keeps system prompt)\n"
-        "  /exit   - Exit the coding harness"
-    )
+def format_help_text(skills: Optional[Mapping[str, Skill]] = None) -> str:
+    lines = [
+        "Commands:",
+        "  /help   - Show available slash commands and skills",
+        "  /clear  - Clear conversation history (keeps system prompt)",
+        "  /exit   - Exit the coding harness",
+    ]
+    if skills:
+        lines.append("Skills:")
+        for name in sorted(skills.keys()):
+            lines.append(f"  /{name} - {skills[name].description}")
+    return "\n".join(lines)
 
 
 def handle_input_line(
@@ -105,14 +114,18 @@ def handle_input_line(
     registry: ToolRegistry,
     logger: HarnessLogger,
     max_steps: int,
+    skills: Optional[Mapping[str, Skill]] = None,
 ) -> str:
-    """Process one line of user input (slash command or prompt) in both CLI modes."""
+    """Process one line of user input (slash command, skill, or prompt)."""
     stripped = raw_line.strip()
     if not stripped:
         return ACTION_CONTINUE
 
+    active_skills = skills or {}
+    user_message_text = stripped
+
     if stripped.startswith("/"):
-        cmd_token, _, _rest = stripped.partition(" ")
+        cmd_token, _, rest = stripped.partition(" ")
         if cmd_token == "/exit":
             return ACTION_EXIT
         if cmd_token == "/clear":
@@ -120,13 +133,17 @@ def handle_input_line(
             print("Conversation cleared.", flush=True)
             return ACTION_CONTINUE
         if cmd_token == "/help":
-            print(format_help_text(), flush=True)
+            print(format_help_text(active_skills), flush=True)
             return ACTION_CONTINUE
 
-        print(f"Unknown command: {cmd_token}", flush=True)
-        return ACTION_CONTINUE
+        skill_name = cmd_token[1:]
+        if skill_name in active_skills:
+            user_message_text = active_skills[skill_name].render(rest.strip())
+        else:
+            print(f"Unknown command: {cmd_token}", flush=True)
+            return ACTION_CONTINUE
 
-    messages.append({"role": "user", "content": stripped})
+    messages.append({"role": "user", "content": user_message_text})
     reply = agent_loop(
         messages=messages,
         client=client,
@@ -144,6 +161,7 @@ def run_repl(
     registry: ToolRegistry,
     logger: HarnessLogger,
     max_steps: int,
+    skills: Optional[Mapping[str, Skill]] = None,
     line_reader: Optional[Callable[[], Optional[str]]] = None,
 ) -> int:
     """Run interactive/piped chat mode until `/exit` or EOF."""
@@ -161,6 +179,7 @@ def run_repl(
             registry=registry,
             logger=logger,
             max_steps=max_steps,
+            skills=skills,
         )
         if outcome == ACTION_EXIT:
             return 0
@@ -175,16 +194,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         settings = Settings.from_env(auto_approve=bool(args.yes))
         logger.register_secret(settings.api_key)
 
+        paths = WorkspacePaths(settings.workspace_root)
+        skills = discover_skills(paths, logger=logger)
         permissions = PermissionManager(
             auto_approve=settings.auto_approve,
             line_reader=lambda: read_stdin_line(""),
         )
-        registry = build_tool_registry(settings, permissions)
+        registry = build_tool_registry(paths, settings, permissions, skills)
         client = LLMClient(settings=settings, logger=logger)
 
         system_prompt = build_system_prompt(
             workspace_root=settings.workspace_root,
             tool_names=registry.names(),
+            skills=skills,
         )
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
@@ -198,6 +220,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 registry=registry,
                 logger=logger,
                 max_steps=settings.max_steps,
+                skills=skills,
             )
             return 0
 
@@ -207,6 +230,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             registry=registry,
             logger=logger,
             max_steps=settings.max_steps,
+            skills=skills,
         )
 
     except _CLIUsageError as exc:
