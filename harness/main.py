@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Command-line entry point and interactive REPL for the AI Coding Harness (Phase 5A)."""
+"""Command-line entry point and interactive REPL for the AI Coding Harness (Phase 5B)."""
 
 import argparse
 import os
@@ -13,6 +13,7 @@ if _REPO_ROOT not in sys.path:
 from harness.agent.loop import agent_loop  # noqa: E402
 from harness.agent.prompts import build_system_prompt  # noqa: E402
 from harness.config.settings import Settings  # noqa: E402
+from harness.instructions.agents_md import AgentsInstructionLoader  # noqa: E402
 from harness.llm.client import LLMClient  # noqa: E402
 from harness.security.paths import WorkspacePaths  # noqa: E402
 from harness.security.permissions import PermissionManager  # noqa: E402
@@ -79,11 +80,17 @@ def build_tool_registry(
     settings: Settings,
     permissions: PermissionManager,
     skills: Mapping[str, Skill],
+    agents_loader: AgentsInstructionLoader,
     client: LLMClient,
     logger: HarnessLogger,
 ) -> ToolRegistry:
     registry = ToolRegistry()
-    registry.register(make_read_file_tool(paths))
+    registry.register(
+        make_read_file_tool(
+            paths=paths,
+            context_hook=agents_loader.read_file_context_hook,
+        )
+    )
     registry.register(make_write_file_tool(paths, permissions))
     registry.register(
         make_run_command_tool(
@@ -93,6 +100,7 @@ def build_tool_registry(
         )
     )
     registry.register(make_use_skill_tool(skills))
+    agents_section = agents_loader.format_for_system_prompt()
     registry.register(
         make_run_subagent_tool(
             client=client,
@@ -101,6 +109,7 @@ def build_tool_registry(
                 workspace_root=settings.workspace_root,
                 tool_names=child_reg.names(),
                 skills=skills,
+                agents_md_section=agents_section,
                 is_subagent=True,
             ),
             logger=logger,
@@ -213,6 +222,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         paths = WorkspacePaths(settings.workspace_root)
         skills = discover_skills(paths, logger=logger)
+        agents_loader = AgentsInstructionLoader(paths, logger=logger)
         permissions = PermissionManager(
             auto_approve=settings.auto_approve,
             line_reader=lambda: read_stdin_line(""),
@@ -223,6 +233,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             settings=settings,
             permissions=permissions,
             skills=skills,
+            agents_loader=agents_loader,
             client=client,
             logger=logger,
         )
@@ -231,6 +242,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             workspace_root=settings.workspace_root,
             tool_names=registry.names(),
             skills=skills,
+            agents_md_section=agents_loader.format_for_system_prompt(),
         )
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
