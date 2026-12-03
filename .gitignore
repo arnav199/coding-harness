@@ -1,8 +1,32 @@
+# Secrets and local environment configuration (never commit credentials)
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python bytecode, virtual environments, and test/lint caches
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node.js (for starter/javascript)
 node_modules/
+
+# OS and editor artifacts
 .DS_Store
+Thumbs.db
+*.swp
+*.tmp
+*~
 
 # Organizer-only material (question banks, reference solutions) must never be committed.
 organizers/
