@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Command-line entry point and interactive REPL for the AI Coding Harness (Phase 5B)."""
+"""Command-line entry point and interactive REPL for the AI Coding Harness (Phase 5C)."""
 
 import argparse
 import os
@@ -10,6 +10,7 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+from harness.agent.context import ContextManager  # noqa: E402
 from harness.agent.loop import agent_loop  # noqa: E402
 from harness.agent.prompts import build_system_prompt  # noqa: E402
 from harness.config.settings import Settings  # noqa: E402
@@ -122,9 +123,11 @@ def build_tool_registry(
 def format_help_text(skills: Optional[Mapping[str, Skill]] = None) -> str:
     lines = [
         "Commands:",
-        "  /help   - Show available slash commands and skills",
-        "  /clear  - Clear conversation history (keeps system prompt)",
-        "  /exit   - Exit the coding harness",
+        "  /help     - Show available slash commands and skills",
+        "  /clear    - Clear conversation history (keeps system prompt)",
+        "  /compact  - Summarize older turns to reduce context usage",
+        "  /tokens   - Display estimated context size and session API token usage",
+        "  /exit     - Exit the coding harness",
     ]
     if skills:
         lines.append("Skills:")
@@ -141,6 +144,7 @@ def handle_input_line(
     logger: HarnessLogger,
     max_steps: int,
     skills: Optional[Mapping[str, Skill]] = None,
+    context_manager: Optional[ContextManager] = None,
 ) -> str:
     """Process one line of user input (slash command, skill, or prompt)."""
     stripped = raw_line.strip()
@@ -148,6 +152,11 @@ def handle_input_line(
         return ACTION_CONTINUE
 
     active_skills = skills or {}
+    ctx_mgr = context_manager or ContextManager(
+        context_limit=client.settings.context_limit,
+        client=client,
+        logger=logger,
+    )
     user_message_text = stripped
 
     if stripped.startswith("/"):
@@ -161,6 +170,30 @@ def handle_input_line(
         if cmd_token == "/help":
             print(format_help_text(active_skills), flush=True)
             return ACTION_CONTINUE
+        if cmd_token == "/tokens":
+            est = ctx_mgr.estimate_tokens(messages)
+            print(
+                f"Context estimate: ~{est} / {ctx_mgr.context_limit} tokens "
+                f"({len(messages)} messages, {ctx_mgr.compaction_count} compactions)\n"
+                f"Session API usage: {logger.session_prompt_tokens} in, "
+                f"{logger.session_completion_tokens} out, "
+                f"{logger.session_total_tokens} total ({logger.request_count} requests)",
+                flush=True,
+            )
+            return ACTION_CONTINUE
+        if cmd_token == "/compact":
+            did_compact, before, after = ctx_mgr.maybe_compact(messages, force=True)
+            if did_compact:
+                print(
+                    f"Compacted conversation: ~{before} -> ~{after} estimated tokens.",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"Nothing to compact (~{before} estimated tokens).",
+                    flush=True,
+                )
+            return ACTION_CONTINUE
 
         skill_name = cmd_token[1:]
         if skill_name in active_skills:
@@ -170,12 +203,15 @@ def handle_input_line(
             return ACTION_CONTINUE
 
     messages.append({"role": "user", "content": user_message_text})
+    ctx_mgr.maybe_compact(messages, force=False)
+
     reply = agent_loop(
         messages=messages,
         client=client,
         registry=registry,
         logger=logger,
         max_steps=max_steps,
+        post_step_hook=ctx_mgr.mid_loop_compaction_hook,
     )
     print(reply, flush=True)
     return ACTION_CONTINUE
@@ -188,6 +224,7 @@ def run_repl(
     logger: HarnessLogger,
     max_steps: int,
     skills: Optional[Mapping[str, Skill]] = None,
+    context_manager: Optional[ContextManager] = None,
     line_reader: Optional[Callable[[], Optional[str]]] = None,
 ) -> int:
     """Run interactive/piped chat mode until `/exit` or EOF."""
@@ -206,6 +243,7 @@ def run_repl(
             logger=logger,
             max_steps=max_steps,
             skills=skills,
+            context_manager=context_manager,
         )
         if outcome == ACTION_EXIT:
             return 0
@@ -228,6 +266,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             line_reader=lambda: read_stdin_line(""),
         )
         client = LLMClient(settings=settings, logger=logger)
+        context_manager = ContextManager(
+            context_limit=settings.context_limit,
+            client=client,
+            logger=logger,
+        )
         registry = build_tool_registry(
             paths=paths,
             settings=settings,
@@ -257,6 +300,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 logger=logger,
                 max_steps=settings.max_steps,
                 skills=skills,
+                context_manager=context_manager,
             )
             return 0
 
@@ -267,6 +311,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             logger=logger,
             max_steps=settings.max_steps,
             skills=skills,
+            context_manager=context_manager,
         )
 
     except _CLIUsageError as exc:
