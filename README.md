@@ -1,155 +1,217 @@
-# Build Your Own Coding Harness
+# AI Coding Harness
 
-In this project you will build your own coding assistant that runs in the terminal, similar to
-Claude Code. You will build it from scratch, in one day, in Python or JavaScript.
+A modular, security-conscious, zero-dependency terminal AI coding assistant written in Python, inspired by Claude Code.
 
-When you finish, you will be able to open a terminal in any folder and type something like:
+**AI Coding Harness** connects any OpenAI-compatible Chat Completions LLM provider (Groq, Google Gemini, OpenRouter, Ollama, OpenAI) to a local developer workspace through a clean **agent loop**, validated **JSON Schema tools**, **human-in-the-loop permission prompts**, **progressive-disclosure skills (`SKILL.md`)**, **isolated subagents**, **`AGENTS.md` project instructions**, and **turn-safe context compaction**—implemented from scratch using only the Python standard library.
 
-```
-> Create a Python calculator with tests and run them.
-```
+---
 
-Your program will then read files, write files and run commands on its own, ask you for
-permission before anything risky, and keep going until the task is done.
+## What the Coding Harness Does
 
-You don't need a paid API key. Every step works with free models.
+An LLM by itself can only read text and predict text—it cannot inspect files, edit source code, or run unit tests. The **harness** is the deterministic runtime around the model:
 
-## How a coding assistant works
+1. Sends conversation history, environment context, and JSON Schema tool definitions to the configured LLM API.
+2. Parses structured `tool_calls` requested by the model while keeping decision-making strictly separated from execution.
+3. Validates every requested path, argument schema, and user permission boundary in Python before performing any side effect.
+4. Feeds tool outputs (`read_file`, `write_file`, `run_command`, `use_skill`, `run_subagent`) back into the iterative agent loop until the task is complete.
 
-A large language model (LLM) can only do one thing: it reads text and writes text. It cannot
-open a file or run a program.
+For example, inside a project directory you can ask:
 
-So how does a tool like Claude Code edit your files? There is a normal program around the model,
-called the **harness**. The harness talks to the model, and when the model asks for something
-("please read `app.py`"), the harness does it and sends the result back.
-
-```
-            ┌───────────────────────── your harness ─────────────────────────┐
-  you ───►  │  1. send the conversation + a list of tools to the LLM          │
-            │  2. LLM replies: "please run read_file('app.py')"               │ ◄──► LLM API
-            │  3. harness runs read_file, adds the result to the conversation │      (Groq, Gemini,
-            │  4. go back to step 1 ... until the LLM replies with plain text │       OpenRouter, ...)
-            └────────────────────────────────────────────────────────────────┘
-                                   │ reads / writes / runs
-                                   ▼
-                             your project files
+```text
+> Run the unit tests, diagnose every failure, fix the bugs, re-run the tests to verify they pass, and explain what changed.
 ```
 
-The model asks for a tool, the harness runs it, the result goes back to the model, and this
-repeats until the model gives a final answer. This cycle is called the **agent loop**, and every
-coding assistant is built around it. Today you will build the loop and everything around it.
+---
 
-## The phases
+## Feature Overview
 
-Do the phases in order. Each phase has a guide in [`docs/`](docs/) and a set of automatic tests.
+- **Provider-Agnostic LLM Client (`harness/llm/`):** Speaks the OpenAI-compatible `POST /chat/completions` protocol with bounded HTTP 429 rate-limit retries, friendly HTTP/network error reporting, malformed JSON defenses, and `stderr` token usage telemetry.
+- **Iterative Agent Loop & REPL (`harness/agent/`):** Supports multi-step sequential tool chains, parallel tool calls in a single turn, `MAX_STEPS` runaway loop protection, persistent multi-turn chat sessions, one-shot `-p` execution, and local slash commands (`/help`, `/clear`, `/compact`, `/tokens`, `/exit`).
+- **Workspace-Confined File & Shell Tools (`harness/tools/`):**
+  - `read_file(path)` — UTF-8 text inspection with binary detection, secret blocking, and 10,000-character truncation.
+  - `write_file(path, content)` — Permission-gated file creation and updates with automatic parent directory creation.
+  - `run_command(command)` — Permission-gated shell execution with `stdout`/`stderr`/exit-code capture, `LLM_COMMAND_TIMEOUT` enforcement, and OS process-tree termination.
+- **Progressive-Disclosure Skills (`harness/skills/`):** Discovers `skills/*/SKILL.md` modules, advertises concise `name: description` summaries in the system prompt, and loads full Markdown instructions + bundled scripts/references only when invoked via `/skill-name [args]` or `use_skill(name)`.
+- **Isolated Subagents (`run_subagent`):** Delegates exploratory research to a fresh-context child `agent_loop` without `run_subagent` (preventing recursive spawning) while preserving parent workspace and permission boundaries.
+- **Repository Instructions (`AGENTS.md`):** Discovers root and nested `<subdir>/AGENTS.md` conventions with scope precedence and untrusted-data framing.
+- **Turn-Safe Context Compaction (`ContextManager`):** Monitors estimated token usage against `LLM_CONTEXT_LIMIT` and summarizes older turns without ever separating `assistant` `tool_calls` from their answering `role: "tool"` messages, with deterministic fallback on API failure.
+- **Defense-in-Depth Security (`harness/security/`):** Canonical `realpath` confinement, symlink escape prevention, NTFS Alternate Data Stream & reserved DOS device blocking, `.env` / `.git` / private-key protection, `LLM_API_KEY` child-environment scrubbing, and `Bearer` log redaction.
 
-| Phase | What you build | What you learn | Time |
-|---|---|---|---|
-| [0. Talk to the LLM](docs/phase-0.md) | A program that sends one prompt and prints the answer | An LLM API is an ordinary web request, and it remembers nothing between requests | 45 min |
-| [1. Tools](docs/phase-1.md) | A `read_file` tool the model can ask for | The model never runs anything itself. It asks, and your program does the work | 1 hr |
-| [2. The agent loop](docs/phase-2.md) | The loop, a chat mode with memory, slash commands | An agent is a loop around the API | 1.5 hr |
-| [3. Write, run, stay safe](docs/phase-3.md) | `write_file`, `run_command`, permission prompts | Why a program that runs AI-written commands needs safety checks | 1 hr |
-| [4. Skills](docs/phase-4.md) | Instruction files (`SKILL.md`) that the user or the model can load | Why you load knowledge only when it is needed | 1.5 hr |
-| [5. Stretch goals](docs/phase-5.md) (optional) | Subagents, `AGENTS.md`, compaction | How to handle long and complex tasks | Any time left |
+---
 
-Before you start, read these three pages. They take about 20 minutes.
+## Architecture Overview
 
-1. [Setup](docs/setup.md): get a free API key and make your first call.
-2. [Primer](docs/primer.md): HTTP, JSON, environment variables and other basics. Skip the parts you already know.
-3. [Contract](docs/contract.md): the exact rules your program must follow so the tests can check it.
+```mermaid
+flowchart LR
+    USER["Terminal User<br/>(REPL or -p prompt)"] --> MAIN["CLI & Slash Router<br/>(harness/main.py)"]
+    MAIN --> LOOP["Agent Loop<br/>(harness/agent/loop.py)"]
+    MAIN --> CTX["Context Compactor<br/>(harness/agent/context.py)"]
+    LOOP <--> CLIENT["LLM HTTP Client<br/>(harness/llm/client.py)"]
+    CLIENT <--> API["OpenAI-Compatible<br/>Chat Completions API"]
+    LOOP --> REG["Tool Registry<br/>(harness/tools/registry.py)"]
+    REG --> PATHS["Workspace Path Guard<br/>(harness/security/paths.py)"]
+    REG --> PERMS["Permission Gate [y/N]<br/>(harness/security/permissions.py)"]
+    REG --> EXEC["Process-Tree Runner<br/>(harness/security/execution.py)"]
+    REG --> SKILLS["Skills Loader<br/>(harness/skills/)"]
+    REG --> SUB["Isolated Subagent<br/>(run_subagent)"]
+```
 
-Keep the [Glossary](docs/glossary.md) and [Troubleshooting](docs/troubleshooting.md) pages open
-while you work.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for detailed sequence diagrams and module interactions.
 
-## Quick start
+---
+
+## Technology Stack & Prerequisites
+
+- **Language:** Python 3.8+ (tested up to Python 3.13)
+- **Runtime Dependencies:** **None** — 100% Python Standard Library (`urllib.request`, `json`, `subprocess`, `dataclasses`, `typing`, `ctypes`, `unittest`)
+- **Supported OS:** Linux, macOS, and Windows (PowerShell / Command Prompt)
+- **LLM Provider:** Any free or paid OpenAI-compatible endpoint (Groq, Google Gemini, OpenRouter, local Ollama)
+
+---
+
+## Installation & Configuration
 
 ```bash
-# 1. Copy the starter code for your language into a folder called harness/
-cp -r starter/python harness          # Python
-cp -r starter/javascript harness      # or JavaScript
+# 1. Clone the repository
+git clone https://github.com/arnav199/coding-harness.git
+cd coding-harness
 
-# 2. Tell the test runner how to start your program
-cp harness.example.json harness.json  # JavaScript: edit the command inside it
+# 2. (Optional) Create an isolated virtual environment
+python -m venv .venv
+# Linux/macOS: source .venv/bin/activate
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
 
-# 3. Add your free API key (see docs/setup.md)
-cp .env.example .env
-
-# 4. Run your program against the real model
-python harness/main.py                # JavaScript: node harness/index.js
-
-# 5. Run the Phase 0 tests
-python tests/run.py 0
+# 3. Configure your LLM provider credentials
+cp .env.example .env      # Windows CMD: copy .env.example .env
 ```
 
-If the `python` command is not found, use `python3` (macOS and Linux) or `py` (Windows) instead,
-both in the terminal and in `harness.json`. On Windows, also use `copy` (or `xcopy /E` for folders)
-instead of `cp`.
+Edit `.env` and fill in one provider block (never commit `.env`):
 
-## How the tests work
+```ini
+LLM_BASE_URL=https://api.groq.com/openai/v1
+LLM_API_KEY=gsk_your_api_key_here
+LLM_MODEL=openai/gpt-oss-120b
+```
 
-The tests don't use a real model. The test runner starts a fake model server on your computer,
-tells your program to use it, and then checks three things:
+Existing OS environment variables always take precedence over `.env`. Full provider instructions (Groq, Gemini, OpenRouter, Ollama) are in [docs/SETUP.md](docs/SETUP.md).
 
-- what your program sent: the JSON of every request (messages, tools, tool results)
-- what your program did: which files it created, which commands it ran, whether it asked for permission
-- what your program printed, and whether it exited without crashing
+---
 
-Because the fake server gives scripted answers, the tests are free, work without internet and
-take a few seconds.
+## Running the Application
+
+### 1. One-Shot Mode (`-p`)
 
 ```bash
-python tests/run.py 0          # tests for one phase
-python tests/run.py 0 1 2      # tests for several phases
-python tests/run.py all        # all required phases (0 to 4)
-python tests/run.py 3 -v       # also show your program's output for failed tests
-python tests/run.py 3 -k deny  # only the tests with "deny" in their name
+python harness/main.py -p "Summarize the architecture of this repository."
 ```
 
-The test runner is written in Python, so you need Python 3.8 or newer installed even if you write
-your harness in JavaScript.
+### 2. Interactive Chat Mode (REPL)
 
-When a test fails, read its message first. If you need more detail, open
-[`tests/cases.py`](tests/cases.py) and find the test. Each test is about ten lines long and shows
-exactly what it expects.
-
-Passing the tests is not the end of a phase. Each guide also has a "Try it with a real model"
-section. Real models behave less predictably than the fake one, so always try that part too.
-
-## Rules for the day
-
-- **Language.** Use Python, or JavaScript with Node.js 18 or newer. You may use libraries, but
-  write the API calls and the agent loop yourself. Do not use an agent framework such as LangChain
-  or the OpenAI Agents SDK. The point of the day is to build that part yourself.
-- **Understand your code.** At the end of the day you will explain your harness in a one-to-one
-  evaluation: what you built, how it works and why you made your choices. Every phase guide ends
-  with a list of questions under "Be ready to explain". Use them to prepare.
-- **AI assistants.** Follow your event's rules about using AI coding tools. Either way, you must
-  be able to explain every part of your code.
-- **Safety.** Your harness will run commands written by an AI. Test it inside a separate practice
-  folder, never in your home folder, and keep the permission prompts switched on (Phase 3).
-
-## What's in this repository
-
+```bash
+python harness/main.py
 ```
-README.md                this page
-harness.example.json     copy to harness.json; tells the tests how to start your program
-.env.example             copy to .env; your model settings (never commit .env)
-docs/
-  setup.md               free model providers, API keys, first run
-  primer.md              HTTP, JSON, environment variables, stdin/stdout, processes
-  contract.md            the exact behaviour the tests check
-  phase-0.md ... phase-5.md
-  glossary.md            every term used in the guides
-  troubleshooting.md     common errors and how to fix them
-starter/
-  python/main.py         Phase 0 starting point (no packages needed)
-  javascript/index.js    Phase 0 starting point (no packages needed)
-examples/
-  skills/                sample skills to try in Phase 4
-  playground/            a small project with bugs, for trying out your harness
-tests/
-  run.py                 the test runner
-  cases.py               all the tests, grouped by phase
-  mock_server.py         the fake model server
-  framework.py           test runner internals
+
+Inside the REPL:
+- `/help` — List built-in slash commands and discovered workspace skills
+- `/tokens` — View estimated context window usage and cumulative session API tokens
+- `/compact` — Compact older turns into a summary immediately
+- `/clear` — Reset conversation history back to the system prompt
+- `/<skill-name> [args]` — Invoke a workspace skill directly (e.g., `/explain-code harness/agent/loop.py`)
+- `/exit` (or `Ctrl+D` / `Ctrl+Z`) — Exit cleanly
+
+### 3. Automated Approval Flag (`--yes`)
+
+By default, `write_file` and `run_command` pause and ask `[y/N]` on the terminal. In disposable practice folders or automated tests, pass `--yes`:
+
+```bash
+python harness/main.py --yes -p "Run unit tests and report any failures."
 ```
+
+### Example Prompts to Try (in a separate sandbox folder)
+
+```bash
+cp -r examples/playground ../playground-demo
+cp -r skills ../playground-demo/skills
+cd ../playground-demo
+python ../coding-harness/harness/main.py
+```
+
+- `> /project-stats`
+- `> /explain-code calc.py`
+- `> Run the unit tests, find all bugs in calc.py and utils.py, fix them, and re-run the tests.`
+- `> /write-tests calc.py`
+
+---
+
+## Running Tests
+
+All offline tests use a local deterministic mock Chat Completions server (`tests/mock_server.py`) — **no internet connection or API key is required**:
+
+```bash
+# Run required contract phases (Phases 0–4: 52 black-box tests)
+python tests/run.py all
+
+# Run Phase 5 stretch-goal contract tests (subagents, AGENTS.md, compaction: 5 tests)
+python tests/run.py 5
+
+# Run a single phase with verbose diagnostics or keyword filter
+python tests/run.py 3 -v -k timeout
+
+# Run all 42 unit, security, and end-to-end integration tests
+python -m unittest discover -s tests -p "test_*.py" -v
+
+# (Optional) Run live provider smoke test when real credentials are configured in .env
+HARNESS_LIVE_TEST=1 python -m unittest -v tests/integration/test_live_provider.py
+```
+
+---
+
+## Project Structure
+
+```text
+coding-harness/
+├── harness/                     # Modular Python coding harness implementation
+│   ├── main.py                  # CLI entry point, slash router, and REPL loop
+│   ├── config/settings.py       # .env loader (OS-env precedence) & Settings dataclass
+│   ├── llm/                     # Chat Completions HTTP client, retries & wire models
+│   ├── agent/                   # Iterative agent_loop, system prompts & compaction
+│   ├── tools/                   # ToolRegistry + read_file, write_file, run_command, use_skill, run_subagent
+│   ├── security/                # WorkspacePaths, PermissionManager & process-tree runner
+│   ├── skills/                  # SKILL.md frontmatter parser & progressive loader
+│   ├── instructions/            # Root & nested AGENTS.md loader with trust boundaries
+│   └── utils/                   # Custom exception hierarchy, stderr logger & redaction
+├── skills/                      # Bundled workspace skills (explain-code, write-tests, project-stats, security-audit)
+├── starter/                     # Original untouched Python & JavaScript Phase 0 starters
+├── examples/                    # Playground buggy project & sample workshop skills
+├── tests/                       # Contract runner + unit, security & E2E integration suites
+├── docs/                        # Architecture, Setup, Security, API, Learning Guide, PR records & Phase 0–5 guides
+├── AGENTS.md                    # Repository-specific coding guidelines
+├── CHANGELOG.md                 # Release history
+└── CONTRIBUTING.md              # Branching, commit, testing & PR standards
+```
+
+---
+
+## Documentation Index
+
+| Document | Purpose |
+|---|---|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design, Mermaid diagrams, message lifecycle, tool dispatch, subagents & compaction |
+| [docs/SETUP.md](docs/SETUP.md) | Python setup, virtual environments, free API keys (Groq, Gemini, OpenRouter, Ollama) |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Stacked PR workflow, testing strategy, Conventional Commits & debugging |
+| [docs/SECURITY.md](docs/SECURITY.md) | Workspace confinement, permissions, process-tree kills, secret scrubbing & honest limitations |
+| [docs/API_REFERENCE.md](docs/API_REFERENCE.md) | Public classes/functions, JSON tool schemas, environment variables & CLI flags |
+| [docs/LEARNING_GUIDE.md](docs/LEARNING_GUIDE.md) | Beginner-friendly module-by-module CS walkthrough + technical interview Q&A |
+| [docs/PULL_REQUESTS.md](docs/PULL_REQUESTS.md) | Complete stacked PR index (`PR 00` – `PR 10`) and review summaries in `docs/prs/` |
+| [docs/phase-0.md](docs/phase-0.md) – [docs/phase-5.md](docs/phase-5.md) | Original step-by-step educational phase guides, [Contract](docs/contract.md), [Primer](docs/primer.md), [Glossary](docs/glossary.md) |
+
+---
+
+## Security Considerations & Known Limitations
+
+- **Shell Execution Is Not an OS Sandbox:** `run_command` enforces explicit `[y/N]` user approval (unless `--yes` is passed), scopes `cwd` to the workspace, scrubs `LLM_API_KEY` from child environments, caps output size, and kills child process trees on timeout, **but** an approved command still executes with your OS user permissions. Never pass `--yes` on untrusted repositories outside a disposable container or VM.
+- **Provider Tool-Calling Differences:** Tool-calling reliability depends on the chosen model. Cloud tool-use models (Groq, Gemini 2.5 Flash, OpenRouter tool models) follow complex multi-step loops much more reliably than small quantized local models.
+- **Approximate Token Counting:** Context compaction estimates tokens as `len(json.dumps(messages)) // 4` to stay dependency-free rather than bundling provider-specific tokenizers.
+- **Whole-File Writes:** `write_file` writes complete file contents rather than line-diff patches; on multi-thousand-line files, models consume more output tokens than diff-based editors.
+
+See [docs/SECURITY.md](docs/SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before extending tools or running in automated environments.

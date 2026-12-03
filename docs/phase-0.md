@@ -244,7 +244,7 @@ much more often.
 
 | What you see | What is probably wrong |
 |---|---|
-| `404` | The URL is wrong. Maybe `/chat/completions` appears twice, or `/v1` is missing. Print the URL and compare it with [Setup](setup.md). |
+| `404` | The URL is wrong. Maybe `/chat/completions` appears twice, or `/v1` is missing. Print the URL and compare it with [Setup](SETUP.md). |
 | `401` even though the key is right | There is a space or a quote mark around the key in `.env`, or the header is missing the space in `Bearer <key>`. |
 | Python: `403` or `error code: 1010` | The provider blocks Python's default User-Agent header. The starter sends its own User-Agent. Don't remove that header. |
 | JavaScript: `TypeError: Cannot read properties of undefined (reading '0')` | The server returned an error, so the response has no `choices`. Check `response.ok` before you read the body. |
