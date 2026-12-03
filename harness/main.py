@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Command-line entry point and interactive REPL for the AI Coding Harness (Phase 4)."""
+"""Command-line entry point and interactive REPL for the AI Coding Harness (Phase 5A)."""
 
 import argparse
 import os
@@ -20,6 +20,7 @@ from harness.skills.loader import Skill, discover_skills  # noqa: E402
 from harness.tools.read_file import make_read_file_tool  # noqa: E402
 from harness.tools.registry import ToolRegistry  # noqa: E402
 from harness.tools.run_command import make_run_command_tool  # noqa: E402
+from harness.tools.run_subagent import make_run_subagent_tool  # noqa: E402
 from harness.tools.use_skill import make_use_skill_tool  # noqa: E402
 from harness.tools.write_file import make_write_file_tool  # noqa: E402
 from harness.utils.errors import ConfigError, HarnessError  # noqa: E402
@@ -78,6 +79,8 @@ def build_tool_registry(
     settings: Settings,
     permissions: PermissionManager,
     skills: Mapping[str, Skill],
+    client: LLMClient,
+    logger: HarnessLogger,
 ) -> ToolRegistry:
     registry = ToolRegistry()
     registry.register(make_read_file_tool(paths))
@@ -90,6 +93,20 @@ def build_tool_registry(
         )
     )
     registry.register(make_use_skill_tool(skills))
+    registry.register(
+        make_run_subagent_tool(
+            client=client,
+            parent_registry=registry,
+            system_prompt_builder=lambda child_reg: build_system_prompt(
+                workspace_root=settings.workspace_root,
+                tool_names=child_reg.names(),
+                skills=skills,
+                is_subagent=True,
+            ),
+            logger=logger,
+            max_steps=min(settings.max_steps, 15),
+        )
+    )
     return registry
 
 
@@ -200,8 +217,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             auto_approve=settings.auto_approve,
             line_reader=lambda: read_stdin_line(""),
         )
-        registry = build_tool_registry(paths, settings, permissions, skills)
         client = LLMClient(settings=settings, logger=logger)
+        registry = build_tool_registry(
+            paths=paths,
+            settings=settings,
+            permissions=permissions,
+            skills=skills,
+            client=client,
+            logger=logger,
+        )
 
         system_prompt = build_system_prompt(
             workspace_root=settings.workspace_root,

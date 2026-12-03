@@ -138,7 +138,7 @@ flowchart TD
 | PR 03 | `feature/phase-2-agent-loop` | Phase 2 `agent_loop`, chat REPL, slash commands | 25/25 passed | 18/18 passed | Completed |
 | PR 04 | `feature/phase-3-execution-safety` | Phase 3 `write_file`, `run_command`, permissions | 39/39 passed | 22/22 passed | Completed |
 | PR 05 | `feature/phase-4-skills` | Phase 4 skills discovery, `/skill`, `use_skill`, example skills | 52/52 passed | 26/26 passed | Completed |
-| PR 06 | `feature/phase-5a-subagents` | Phase 5A isolated `run_subagent` | Pending | Pending | Planned |
+| PR 06 | `feature/phase-5a-subagents` | Phase 5A isolated `run_subagent` | 55/55 passed | 28/28 passed | Completed |
 | PR 07 | `feature/phase-5b-agents-md` | Phase 5B root & nested `AGENTS.md` support | Pending | Pending | Planned |
 | PR 08 | `feature/phase-5c-context-compaction` | Phase 5C context compaction & `/compact`, `/tokens` | Pending | Pending | Planned |
 | PR 09 | `security/hardening` | Security hardening & adversarial + E2E test suites | Pending | Pending | Planned |
