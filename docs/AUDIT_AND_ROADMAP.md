@@ -134,7 +134,7 @@ flowchart TD
 |---|---|---|---|---|---|
 | PR 00 | `docs/repo-audit-plan` | Repository audit, architecture plan, `.gitignore`, `harness.json` | Baseline audited | N/A (planning PR) | Completed |
 | PR 01 | `feature/phase-0-llm-client` | Phase 0 LLM client & configuration | 8/8 passed | 8/8 passed | Completed |
-| PR 02 | `feature/phase-1-tools` | Phase 1 `ToolRegistry`, path security, `read_file` | Pending | Pending | Planned |
+| PR 02 | `feature/phase-1-tools` | Phase 1 `ToolRegistry`, path security, `read_file` | 13/13 passed | 14/14 passed | Completed |
 | PR 03 | `feature/phase-2-agent-loop` | Phase 2 `agent_loop`, chat REPL, slash commands | Pending | Pending | Planned |
 | PR 04 | `feature/phase-3-execution-safety` | Phase 3 `write_file`, `run_command`, permissions | Pending | Pending | Planned |
 | PR 05 | `feature/phase-4-skills` | Phase 4 skills discovery, `/skill`, `use_skill`, example skills | Pending | Pending | Planned |

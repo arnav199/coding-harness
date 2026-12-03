@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Command-line entry point for the AI Coding Harness (Phase 0)."""
+"""Command-line entry point for the AI Coding Harness (Phase 1)."""
 
 import argparse
 import os
 import sys
-from typing import List, NoReturn, Optional
+from typing import Any, Dict, List, NoReturn, Optional
 
-# Ensure `import harness.*` resolves even when invoked as `python /path/to/harness/main.py`
-# from an external project directory.
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from harness.config.settings import Settings  # noqa: E402
 from harness.llm.client import LLMClient  # noqa: E402
+from harness.security.paths import WorkspacePaths  # noqa: E402
+from harness.tools.read_file import make_read_file_tool  # noqa: E402
+from harness.tools.registry import ToolRegistry  # noqa: E402
 from harness.utils.errors import ConfigError, HarnessError  # noqa: E402
 from harness.utils.logging import HarnessLogger  # noqa: E402
 
@@ -53,6 +54,13 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def build_tool_registry(settings: Settings) -> ToolRegistry:
+    paths = WorkspacePaths(settings.workspace_root)
+    registry = ToolRegistry()
+    registry.register(make_read_file_tool(paths))
+    return registry
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     logger = HarnessLogger()
     try:
@@ -62,11 +70,28 @@ def main(argv: Optional[List[str]] = None) -> int:
         settings = Settings.from_env(auto_approve=bool(args.yes))
         logger.register_secret(settings.api_key)
 
-        prompt = args.prompt if args.prompt is not None else DEFAULT_GREETING_PROMPT
-        messages = [{"role": "user", "content": prompt}]
-
+        registry = build_tool_registry(settings)
+        tool_schemas = registry.schemas()
         client = LLMClient(settings=settings, logger=logger)
-        response = client.chat(messages=messages)
+
+        prompt = args.prompt if args.prompt is not None else DEFAULT_GREETING_PROMPT
+        messages: List[Dict[str, Any]] = [{"role": "user", "content": prompt}]
+
+        response = client.chat(messages=messages, tools=tool_schemas)
+        if response.has_tool_calls:
+            messages.append(response.to_assistant_message())
+            for call in response.tool_calls:
+                logger.tool_call(call.name, call.arguments)
+                tool_output = registry.execute(call.name, call.arguments)
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": tool_output,
+                    }
+                )
+            response = client.chat(messages=messages, tools=tool_schemas)
+
         print(response.content or "")
         return 0
 
@@ -83,7 +108,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         logger.info("\nInterrupted.")
         return 130
     except Exception as exc:
-        # Last-resort guard: never print an unhandled traceback to the user.
         logger.error(f"Unexpected internal error: {exc}")
         return 1
 
