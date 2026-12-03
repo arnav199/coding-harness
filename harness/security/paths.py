@@ -38,6 +38,17 @@ _SENSITIVE_EXTENSIONS: FrozenSet[str] = frozenset(
     }
 )
 
+_WINDOWS_RESERVED_STEMS: FrozenSet[str] = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
+
 
 def truncate_output(
     text: str,
@@ -97,6 +108,17 @@ class WorkspacePaths:
             raise SecurityError("Invalid file path: null byte detected.")
 
         cleaned = raw_path.strip()
+        # Block NTFS Alternate Data Streams (`file.txt:hidden` or `file.txt:$DATA`).
+        tail_for_colon_check = (
+            cleaned[2:]
+            if len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha()
+            else cleaned
+        )
+        if ":" in tail_for_colon_check:
+            raise SecurityError(
+                f"Access denied: invalid colon / alternate data stream in path '{raw_path}'."
+            )
+
         if os.path.isabs(cleaned):
             candidate = os.path.abspath(cleaned)
         else:
@@ -113,9 +135,17 @@ class WorkspacePaths:
         rel = os.path.relpath(real_target, self.root)
         parts = [p for p in rel.replace("\\", "/").split("/") if p and p != "."]
 
-        if for_write and any(p.lower() == ".git" for p in parts):
+        for part in parts:
+            stem = part.split(".", 1)[0].lower()
+            if stem in _WINDOWS_RESERVED_STEMS:
+                raise SecurityError(
+                    f"Access denied: reserved device name in path '{raw_path}'."
+                )
+
+        if any(p.lower() == ".git" for p in parts):
+            action = "modifying" if for_write else "reading"
             raise SecurityError(
-                f"Access denied: modifying '.git' internals ('{raw_path}') is blocked for safety."
+                f"Access denied: {action} '.git' internals ('{raw_path}') is blocked for safety."
             )
 
         if not self.allow_secrets and parts:

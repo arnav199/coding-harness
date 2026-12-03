@@ -141,5 +141,5 @@ flowchart TD
 | PR 06 | `feature/phase-5a-subagents` | Phase 5A isolated `run_subagent` | 55/55 passed | 28/28 passed | Completed |
 | PR 07 | `feature/phase-5b-agents-md` | Phase 5B root & nested `AGENTS.md` support | 56/56 passed | 31/31 passed | Completed |
 | PR 08 | `feature/phase-5c-context-compaction` | Phase 5C context compaction & `/compact`, `/tokens` | 57/57 passed | 33/33 passed | Completed |
-| PR 09 | `security/hardening` | Security hardening & adversarial + E2E test suites | Pending | Pending | Planned |
+| PR 09 | `security/hardening` | Security hardening & adversarial + E2E test suites | 57/57 passed | 41/41 passed (1 live skipped) | Completed |
 | PR 10 | `docs/final-documentation` | Full documentation suite, templates, release summary | Pending | Pending | Planned |
