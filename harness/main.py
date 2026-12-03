@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Command-line entry point for the AI Coding Harness (Phase 1)."""
+"""Command-line entry point and interactive REPL for the AI Coding Harness (Phase 2)."""
 
 import argparse
 import os
 import sys
-from typing import Any, Dict, List, NoReturn, Optional
+from typing import Any, Callable, Dict, List, NoReturn, Optional
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+from harness.agent.loop import agent_loop  # noqa: E402
+from harness.agent.prompts import build_system_prompt  # noqa: E402
 from harness.config.settings import Settings  # noqa: E402
 from harness.llm.client import LLMClient  # noqa: E402
 from harness.security.paths import WorkspacePaths  # noqa: E402
@@ -18,7 +20,8 @@ from harness.tools.registry import ToolRegistry  # noqa: E402
 from harness.utils.errors import ConfigError, HarnessError  # noqa: E402
 from harness.utils.logging import HarnessLogger  # noqa: E402
 
-DEFAULT_GREETING_PROMPT = "Say hello in one short sentence."
+ACTION_CONTINUE = "continue"
+ACTION_EXIT = "exit"
 
 
 class _CLIUsageError(HarnessError):
@@ -42,7 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--prompt",
         dest="prompt",
         default=None,
-        help="Run a single prompt in one-shot mode and exit.",
+        help="Run a single prompt or slash command in one-shot mode and exit.",
     )
     parser.add_argument(
         "--yes",
@@ -61,6 +64,93 @@ def build_tool_registry(settings: Settings) -> ToolRegistry:
     return registry
 
 
+def format_help_text() -> str:
+    return (
+        "Commands:\n"
+        "  /help   - Show available slash commands\n"
+        "  /clear  - Clear conversation history (keeps system prompt)\n"
+        "  /exit   - Exit the coding harness"
+    )
+
+
+def handle_input_line(
+    raw_line: str,
+    messages: List[Dict[str, Any]],
+    client: LLMClient,
+    registry: ToolRegistry,
+    logger: HarnessLogger,
+    max_steps: int,
+) -> str:
+    """Process one line of user input (slash command or prompt) in both CLI modes."""
+    stripped = raw_line.strip()
+    if not stripped:
+        return ACTION_CONTINUE
+
+    if stripped.startswith("/"):
+        cmd_token, _, _rest = stripped.partition(" ")
+        if cmd_token == "/exit":
+            return ACTION_EXIT
+        if cmd_token == "/clear":
+            del messages[1:]
+            print("Conversation cleared.", flush=True)
+            return ACTION_CONTINUE
+        if cmd_token == "/help":
+            print(format_help_text(), flush=True)
+            return ACTION_CONTINUE
+
+        print(f"Unknown command: {cmd_token}", flush=True)
+        return ACTION_CONTINUE
+
+    messages.append({"role": "user", "content": stripped})
+    reply = agent_loop(
+        messages=messages,
+        client=client,
+        registry=registry,
+        logger=logger,
+        max_steps=max_steps,
+    )
+    print(reply, flush=True)
+    return ACTION_CONTINUE
+
+
+def read_stdin_line(prompt_prefix: str = "> ") -> Optional[str]:
+    """Read a single line from sys.stdin, returning None on EOF."""
+    if sys.stdin.isatty():
+        sys.stdout.write(prompt_prefix)
+        sys.stdout.flush()
+    line = sys.stdin.readline()
+    if line == "":
+        return None
+    return line
+
+
+def run_repl(
+    messages: List[Dict[str, Any]],
+    client: LLMClient,
+    registry: ToolRegistry,
+    logger: HarnessLogger,
+    max_steps: int,
+    line_reader: Callable[[], Optional[str]] = read_stdin_line,
+) -> int:
+    """Run interactive/piped chat mode until `/exit` or EOF."""
+    while True:
+        raw_line = line_reader()
+        if raw_line is None:
+            return 0
+        if not raw_line.strip():
+            continue
+        outcome = handle_input_line(
+            raw_line=raw_line,
+            messages=messages,
+            client=client,
+            registry=registry,
+            logger=logger,
+            max_steps=max_steps,
+        )
+        if outcome == ACTION_EXIT:
+            return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     logger = HarnessLogger()
     try:
@@ -71,29 +161,34 @@ def main(argv: Optional[List[str]] = None) -> int:
         logger.register_secret(settings.api_key)
 
         registry = build_tool_registry(settings)
-        tool_schemas = registry.schemas()
         client = LLMClient(settings=settings, logger=logger)
 
-        prompt = args.prompt if args.prompt is not None else DEFAULT_GREETING_PROMPT
-        messages: List[Dict[str, Any]] = [{"role": "user", "content": prompt}]
+        system_prompt = build_system_prompt(
+            workspace_root=settings.workspace_root,
+            tool_names=registry.names(),
+        )
+        messages: List[Dict[str, Any]] = [
+            {"role": "system", "content": system_prompt},
+        ]
 
-        response = client.chat(messages=messages, tools=tool_schemas)
-        if response.has_tool_calls:
-            messages.append(response.to_assistant_message())
-            for call in response.tool_calls:
-                logger.tool_call(call.name, call.arguments)
-                tool_output = registry.execute(call.name, call.arguments)
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call.id,
-                        "content": tool_output,
-                    }
-                )
-            response = client.chat(messages=messages, tools=tool_schemas)
+        if args.prompt is not None:
+            handle_input_line(
+                raw_line=args.prompt,
+                messages=messages,
+                client=client,
+                registry=registry,
+                logger=logger,
+                max_steps=settings.max_steps,
+            )
+            return 0
 
-        print(response.content or "")
-        return 0
+        return run_repl(
+            messages=messages,
+            client=client,
+            registry=registry,
+            logger=logger,
+            max_steps=settings.max_steps,
+        )
 
     except _CLIUsageError as exc:
         logger.error(f"Invalid CLI arguments: {exc}")
