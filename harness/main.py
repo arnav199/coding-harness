@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Command-line entry point and interactive REPL for the AI Coding Harness (Phase 2)."""
+"""Command-line entry point and interactive REPL for the AI Coding Harness (Phase 3)."""
 
 import argparse
 import os
@@ -15,8 +15,11 @@ from harness.agent.prompts import build_system_prompt  # noqa: E402
 from harness.config.settings import Settings  # noqa: E402
 from harness.llm.client import LLMClient  # noqa: E402
 from harness.security.paths import WorkspacePaths  # noqa: E402
+from harness.security.permissions import PermissionManager  # noqa: E402
 from harness.tools.read_file import make_read_file_tool  # noqa: E402
 from harness.tools.registry import ToolRegistry  # noqa: E402
+from harness.tools.run_command import make_run_command_tool  # noqa: E402
+from harness.tools.write_file import make_write_file_tool  # noqa: E402
 from harness.utils.errors import ConfigError, HarnessError  # noqa: E402
 from harness.utils.logging import HarnessLogger  # noqa: E402
 
@@ -57,10 +60,32 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def build_tool_registry(settings: Settings) -> ToolRegistry:
+def read_stdin_line(prompt_prefix: str = "") -> Optional[str]:
+    """Read a single line from sys.stdin, returning None on EOF."""
+    if prompt_prefix and sys.stdin.isatty():
+        sys.stdout.write(prompt_prefix)
+        sys.stdout.flush()
+    line = sys.stdin.readline()
+    if line == "":
+        return None
+    return line
+
+
+def build_tool_registry(
+    settings: Settings,
+    permissions: PermissionManager,
+) -> ToolRegistry:
     paths = WorkspacePaths(settings.workspace_root)
     registry = ToolRegistry()
     registry.register(make_read_file_tool(paths))
+    registry.register(make_write_file_tool(paths, permissions))
+    registry.register(
+        make_run_command_tool(
+            paths=paths,
+            permissions=permissions,
+            timeout_seconds=settings.command_timeout,
+        )
+    )
     return registry
 
 
@@ -113,28 +138,18 @@ def handle_input_line(
     return ACTION_CONTINUE
 
 
-def read_stdin_line(prompt_prefix: str = "> ") -> Optional[str]:
-    """Read a single line from sys.stdin, returning None on EOF."""
-    if sys.stdin.isatty():
-        sys.stdout.write(prompt_prefix)
-        sys.stdout.flush()
-    line = sys.stdin.readline()
-    if line == "":
-        return None
-    return line
-
-
 def run_repl(
     messages: List[Dict[str, Any]],
     client: LLMClient,
     registry: ToolRegistry,
     logger: HarnessLogger,
     max_steps: int,
-    line_reader: Callable[[], Optional[str]] = read_stdin_line,
+    line_reader: Optional[Callable[[], Optional[str]]] = None,
 ) -> int:
     """Run interactive/piped chat mode until `/exit` or EOF."""
+    reader = line_reader or (lambda: read_stdin_line("> "))
     while True:
-        raw_line = line_reader()
+        raw_line = reader()
         if raw_line is None:
             return 0
         if not raw_line.strip():
@@ -160,7 +175,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         settings = Settings.from_env(auto_approve=bool(args.yes))
         logger.register_secret(settings.api_key)
 
-        registry = build_tool_registry(settings)
+        permissions = PermissionManager(
+            auto_approve=settings.auto_approve,
+            line_reader=lambda: read_stdin_line(""),
+        )
+        registry = build_tool_registry(settings, permissions)
         client = LLMClient(settings=settings, logger=logger)
 
         system_prompt = build_system_prompt(
